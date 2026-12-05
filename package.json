@@ -7,7 +7,8 @@
     "build": "tsc",
     "lint": "eslint src test",
     "typecheck": "tsc -p tsconfig.test.json",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "test:mutation": "stryker run"
   },
   "license": "MIT",
   "description": "MCP server for Woodpecker CI: read pipelines, steps and logs; start, restart, cancel, approve and release pipelines",
@@ -24,6 +25,8 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/express": "^5.0.6",
     "@types/node": "^20.19.43",
     "@vitest/coverage-v8": "4.1.12",
