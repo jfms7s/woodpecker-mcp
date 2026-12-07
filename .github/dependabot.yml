@@ -15,8 +15,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # CI tests on the Node major in setup-node, and no pull request builds the image, so a
-    # Node major bump of the base image would go green untested. Bump majors by hand.
+    # CI tests on the Node major in setup-node, and the image smoke test only proves that the amd64
+    # image starts, so a Node major bump of the base image would go green barely tested. Bump majors by hand.
     ignore:
       - dependency-name: node
         update-types: ["version-update:semver-major"]
