@@ -75,24 +75,6 @@ describe('release guard through the MCP SDK', () => {
     expect(restartPipeline).not.toHaveBeenCalled();
   });
 
-  it('restart_pipeline: a manual pipeline with no variables needs confirm', async () => {
-    const restartPipeline = vi.fn(async () => pipeline({ number: 44 }));
-    const wp = fakeClient({ getPipeline: vi.fn(async () => pipeline({ event: 'manual' })), restartPipeline });
-    const client = await connect(createWriteTools(wp, createRepoResolver(wp)));
-    const preview = await client.callTool({
-      name: 'woodpecker_restart_pipeline',
-      arguments: { repo: 'jfms7s/budget-manager', number: 42 },
-    });
-    expect(preview.isError).toBeFalsy();
-    expect(restartPipeline).not.toHaveBeenCalled();
-    const confirmed = await client.callTool({
-      name: 'woodpecker_restart_pipeline',
-      arguments: { repo: 'jfms7s/budget-manager', number: 42, confirm: true },
-    });
-    expect(confirmed.isError).toBeFalsy();
-    expect(restartPipeline).toHaveBeenCalledWith(7, 42);
-  });
-
   it('approve_pipeline: no approve request reaches Woodpecker without confirm=true', async () => {
     const approvals: string[] = [];
     woodpecker.use(

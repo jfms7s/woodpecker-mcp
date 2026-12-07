@@ -74,9 +74,12 @@ export interface WpPipeline {
   branch: string;
   ref: string;
   message: string;
+  /** For pull requests: "source:target" branches; `branch` holds the target. */
+  refspec?: string;
+  /** Sent only when true (`omitempty`). */
+  from_fork?: boolean;
   forge_url?: string;
-  /** Go map: may be absent or null as well as empty. */
-  variables?: Record<string, string> | null;
+  variables?: Record<string, string>;
   workflows?: WpWorkflow[];
 }
 
