@@ -75,7 +75,8 @@ export interface WpPipeline {
   ref: string;
   message: string;
   forge_url?: string;
-  variables?: Record<string, string>;
+  /** Go map: may be absent or null as well as empty. */
+  variables?: Record<string, string> | null;
   workflows?: WpWorkflow[];
 }
 

@@ -47,6 +47,32 @@ async function requireBlocked(client: WoodpeckerClient, repo: WpRepo, number: nu
   return found;
 }
 
+function previewApproval(repo: WpRepo, blocked: WpPipeline) {
+  return {
+    approved: false,
+    confirmRequired: true,
+    repo: repo.full_name,
+    pipeline: { ...summarisePipeline(blocked), message: blocked.message, ref: blocked.ref },
+    note:
+      `Nothing was approved. Approving runs pipeline ${blocked.number}'s config (from commit ${blocked.commit.slice(0, 8)} ` +
+      `by ${blocked.author}) on the cluster with ${repo.full_name}'s secrets. Call again with confirm=true to approve it.`,
+  };
+}
+
+/** Woodpecker reported no variables for a manual run, so RELEASE_TAG can't be ruled out. */
+function previewUnknownManual(repo: WpRepo, original: WpPipeline) {
+  return {
+    started: false,
+    confirmRequired: true,
+    restartOf: original.number,
+    repo: repo.full_name,
+    pipeline: summarisePipeline(original),
+    note:
+      `Nothing was started. Pipeline ${original.number} is a manual run and Woodpecker reported no variables for it, ` +
+      `so its variables are unknown and it may be a release. Call again with confirm=true to restart it.`,
+  };
+}
+
 export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver): ToolDefinition[] {
   return [
     defineTool({
@@ -66,7 +92,7 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     defineTool({
       name: 'woodpecker_restart_pipeline',
       description:
-        'Re-run a whole pipeline on the same commit with its original variables. A pipeline that carried RELEASE_TAG is a release: without confirm=true this only previews it.',
+        'Re-run a whole pipeline on the same commit with its original variables. A pipeline that carried RELEASE_TAG is a release, and a manual pipeline whose variables Woodpecker did not report may be one: without confirm=true either is only previewed.',
       inputSchema: { repo: repoInput, number: pipelineNumber, confirm: confirmInput },
       annotations: { ...WRITE, destructiveHint: true, idempotentHint: false },
       handler: async ({ repo, number, confirm }) => {
@@ -75,6 +101,9 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
         const tag = original.variables?.[RELEASE_VARIABLE];
         if (tag !== undefined && !confirm) {
           return { restartOf: number, ...(await previewRelease(client, target, tag)) };
+        }
+        if (original.event === 'manual' && original.variables == null && !confirm) {
+          return previewUnknownManual(target, original);
         }
         const restarted = await client.restartPipeline(target.id, number);
         return restarted
@@ -100,12 +129,14 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     }),
     defineTool({
       name: 'woodpecker_approve_pipeline',
-      description: 'Approve a pipeline that is blocked waiting for approval, so it runs.',
-      inputSchema: { repo: repoInput, number: pipelineNumber },
-      annotations: { ...WRITE, destructiveHint: false, idempotentHint: false },
-      handler: async ({ repo, number }) => {
+      description:
+        "Approve a pipeline that is blocked waiting for approval, so it runs its config on the cluster with the repo's secrets. Without confirm=true this only previews the blocked pipeline (event, author, branch, commit, message) and approves nothing.",
+      inputSchema: { repo: repoInput, number: pipelineNumber, confirm: confirmInput },
+      annotations: { ...WRITE, destructiveHint: true, idempotentHint: false },
+      handler: async ({ repo, number, confirm }) => {
         const target = await repos.resolve(repo);
         const blocked = await requireBlocked(client, target, number);
+        if (!confirm) return previewApproval(target, blocked);
         const approved = await client.approvePipeline(target.id, number);
         return { approved: true, pipeline: summarisePipeline(approved ?? blocked) };
       },
