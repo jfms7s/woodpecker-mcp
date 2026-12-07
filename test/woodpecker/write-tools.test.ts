@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { WoodpeckerApiError } from '../../src/http/errors.js';
 import type { WoodpeckerClient } from '../../src/woodpecker/client.js';
 import { createRepoResolver } from '../../src/woodpecker/repos.js';
+import type { WpPipeline } from '../../src/woodpecker/types.js';
 import { createWriteTools } from '../../src/woodpecker/write-tools.js';
 import { caller, fakeClient, pipeline } from './fixtures.js';
 
@@ -23,7 +24,7 @@ describe('write tools', () => {
       woodpecker_start_pipeline: false,
       woodpecker_restart_pipeline: true,
       woodpecker_cancel_pipeline: true,
-      woodpecker_approve_pipeline: false,
+      woodpecker_approve_pipeline: true,
       woodpecker_decline_pipeline: true,
       woodpecker_start_release: true,
     });
@@ -142,6 +143,25 @@ describe('write tools', () => {
       await call('woodpecker_restart_pipeline', { repo: REPO, number: 42, confirm: true });
       expect(restartPipeline).toHaveBeenCalledWith(7, 42);
     });
+
+    // Woodpecker omits an empty `variables` (omitempty), so these manual runs are certainly not releases.
+    it.each<[string, Partial<WpPipeline>]>([
+      ['no variables field', {}],
+      ['variables: {}', { variables: {} }],
+      ['variables without RELEASE_TAG', { variables: { OTHER: 'x' } }],
+    ])('restarts a manual pipeline with %s without confirm', async (_label, fields) => {
+      const restartPipeline = vi.fn(async () => pipeline({ number: 46 }));
+      const { call } = setup({
+        getPipeline: vi.fn(async () => pipeline({ event: 'manual', ...fields })),
+        restartPipeline,
+      });
+      await expect(call('woodpecker_restart_pipeline', { repo: REPO, number: 42 })).resolves.toMatchObject({
+        started: true,
+        restartOf: 42,
+        pipeline: { number: 46 },
+      });
+      expect(restartPipeline).toHaveBeenCalledWith(7, 42);
+    });
   });
 
   describe('approve, decline, cancel', () => {
@@ -150,9 +170,75 @@ describe('write tools', () => {
       await expect(call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })).rejects.toThrow(
         'Pipeline 42 in jfms7s/budget-manager is running, not waiting for approval.',
       );
+      await expect(call('woodpecker_approve_pipeline', { repo: REPO, number: 42, confirm: true })).rejects.toThrow(
+        'Pipeline 42 in jfms7s/budget-manager is running, not waiting for approval.',
+      );
       await expect(call('woodpecker_decline_pipeline', { repo: REPO, number: 42 })).rejects.toThrow(/not waiting/);
       expect(client.approvePipeline).not.toHaveBeenCalled();
       expect(client.declinePipeline).not.toHaveBeenCalled();
+    });
+
+    // For a pull request Woodpecker stores the target (base) branch in `branch`; the source is in `refspec`.
+    const blockedPullRequest = (fields: Partial<WpPipeline> = {}) =>
+      pipeline({
+        status: 'blocked',
+        event: 'pull_request',
+        author: 'outsider',
+        branch: 'main',
+        ref: 'refs/pull/3/head',
+        refspec: 'feat/x:main',
+        forge_url: 'https://git.example/jfms7s/budget-manager/pulls/3',
+        commit: '0123456789abcdef',
+        message: 'ci: change the pipeline\n\nbody',
+        ...fields,
+      });
+
+    it('only previews an approval without confirm: no approve request', async () => {
+      const { call, client } = setup({ getPipeline: vi.fn(async () => blockedPullRequest()) });
+      const result = (await call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })) as Record<string, unknown>;
+      expect(result).toMatchObject({
+        approved: false,
+        confirmRequired: true,
+        pipeline: {
+          number: 42,
+          status: 'blocked',
+          event: 'pull_request',
+          author: 'outsider',
+          targetBranch: 'main',
+          refspec: 'feat/x:main',
+          fromFork: false,
+          forgeUrl: 'https://git.example/jfms7s/budget-manager/pulls/3',
+          commit: '01234567',
+          title: 'ci: change the pipeline',
+          message: 'ci: change the pipeline\n\nbody',
+        },
+      });
+      expect(result.pipeline).not.toHaveProperty('branch');
+      expect(result.note).toMatch(/pull request into target branch main \(refspec feat\/x:main\)/);
+      expect(result.note).toMatch(/secrets.*confirm=true/s);
+      expect(result.note).not.toMatch(/fork/);
+      expect(client.approvePipeline).not.toHaveBeenCalled();
+    });
+
+    it('says plainly in the preview that a fork pull request runs code from a fork', async () => {
+      const { call, client } = setup({
+        getPipeline: vi.fn(async () => blockedPullRequest({ from_fork: true, refspec: 'patch-1:main' })),
+      });
+      const result = (await call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })) as Record<string, unknown>;
+      expect(result).toMatchObject({
+        approved: false,
+        pipeline: { targetBranch: 'main', refspec: 'patch-1:main', fromFork: true },
+      });
+      expect(result.note).toMatch(/code comes from a fork, not from jfms7s\/budget-manager/);
+      expect(client.approvePipeline).not.toHaveBeenCalled();
+    });
+
+    it('labels the branch of a blocked non-pull-request pipeline as branch', async () => {
+      const { call } = setup({ getPipeline: vi.fn(async () => pipeline({ status: 'blocked', event: 'push' })) });
+      const result = (await call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })) as Record<string, unknown>;
+      expect(result).toMatchObject({ approved: false, pipeline: { branch: 'main', fromFork: false } });
+      expect(result.pipeline).not.toHaveProperty('targetBranch');
+      expect(result.note).toMatch(/a push pipeline on branch main/);
     });
 
     it('approves and declines a blocked pipeline', async () => {
@@ -163,7 +249,9 @@ describe('write tools', () => {
         approvePipeline,
         declinePipeline,
       });
-      await expect(call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })).resolves.toMatchObject({
+      await expect(
+        call('woodpecker_approve_pipeline', { repo: REPO, number: 42, confirm: true }),
+      ).resolves.toMatchObject({
         approved: true,
         pipeline: { status: 'pending' },
       });

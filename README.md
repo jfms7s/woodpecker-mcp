@@ -2,7 +2,7 @@
 
 An MCP server for [Woodpecker CI](https://woodpecker-ci.org) (built against v3.19). It lets an LLM client read pipelines, steps, logs and pipeline config, and start, restart, cancel, approve, decline and release pipelines.
 
-**Important:** every connected client can start, cancel and release pipelines. Releases are gated: `woodpecker_start_release`, and a restart of a pipeline that carried `RELEASE_TAG`, only preview unless called with `confirm=true`. Give the server a token from a **dedicated, non-admin Woodpecker user** (see [Identity](#identity)), never an admin's token.
+**Important:** every connected client can start, cancel and release pipelines. Releases and approvals are gated: `woodpecker_start_release`, `woodpecker_approve_pipeline`, and a restart of a pipeline that carried `RELEASE_TAG` only preview unless called with `confirm=true`. Give the server a token from a **dedicated, non-admin Woodpecker user** (see [Identity](#identity)), never an admin's token.
 
 ## Tools
 
@@ -16,7 +16,8 @@ An MCP server for [Woodpecker CI](https://woodpecker-ci.org) (built against v3.1
 | `woodpecker_start_pipeline` | Manual run on a branch head, no variables. |
 | `woodpecker_restart_pipeline` | Re-run a pipeline; release pipelines need `confirm=true`. |
 | `woodpecker_cancel_pipeline` | Cancel a pending or running pipeline. |
-| `woodpecker_approve_pipeline` / `woodpecker_decline_pipeline` | Act on a pipeline waiting for approval. |
+| `woodpecker_approve_pipeline` | Approve a pipeline waiting for approval, which runs its config on the cluster with the repo's secrets. Without `confirm=true` it approves nothing and returns a preview (`approved: false`, the pipeline's event, author, commit and message, `fromFork`, and its branch; for a pull request that is `targetBranch`, the branch it merges into, with the source in `refspec`). The preview note says plainly when the code comes from a fork. |
+| `woodpecker_decline_pipeline` | Decline a pipeline waiting for approval. |
 | `woodpecker_start_release` | Manual run on the default branch with `RELEASE_TAG=vX.Y.Z`; previews unless `confirm=true`. |
 
 `repo` is always `owner/name` or a numeric Woodpecker repo id. Every tool that targets one pipeline takes its pipeline number as `number` (a number or a numeric string such as `"21"`; `woodpecker_get_pipeline` also accepts `"latest"`).
