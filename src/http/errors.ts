@@ -1,4 +1,4 @@
-export interface WoodpeckerApiErrorOptions {
+interface WoodpeckerApiErrorOptions {
   method: string;
   path: string;
   status?: number;

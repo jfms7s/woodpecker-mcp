@@ -17,3 +17,6 @@ export const confirmInput = z
   .describe(
     'Must be true to actually run it (start a release, approve a blocked pipeline). Without it the tool only previews what would run.',
   );
+
+/** Inputs naming one pipeline. */
+export const pipelineInput = { repo: repoInput, number: pipelineNumber };

@@ -1,13 +1,11 @@
 import { HttpResponse, http } from 'msw';
-import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWoodpeckerHttpClient } from '../../src/http/client.js';
 import { WoodpeckerApiError } from '../../src/http/errors.js';
+import { captureGetUrl, useMockServer } from '../support/msw.js';
 
-const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => server.resetHandlers());
-afterAll(() => server.close());
+const server = useMockServer();
+afterEach(() => vi.restoreAllMocks());
 
 const client = createWoodpeckerHttpClient({ baseUrl: 'http://wp.test', token: 'bot-token' });
 
@@ -31,14 +29,9 @@ describe('createWoodpeckerHttpClient', () => {
   });
 
   it('serialises query parameters and drops undefined and null', async () => {
-    let url: URL | undefined;
-    server.use(
-      http.get('http://wp.test/api/repos/7/pipelines', ({ request }) => {
-        url = new URL(request.url);
-        return HttpResponse.json([]);
-      }),
-    );
+    const seen = captureGetUrl(server, 'http://wp.test/api/repos/7/pipelines');
     await client.get('/repos/7/pipelines', { page: 2, perPage: 50, branch: undefined, event: null });
+    const { url } = seen;
     expect(url?.searchParams.get('page')).toBe('2');
     expect(url?.searchParams.get('perPage')).toBe('50');
     expect(url?.searchParams.has('branch')).toBe(false);
@@ -126,5 +119,70 @@ describe('createWoodpeckerHttpClient', () => {
     server.use(http.get('http://wp.test/api/user/repos', () => HttpResponse.text('<html>', { status: 200 })));
     const error = await failure(client.get('/user/repos'));
     expect(error.detail).toMatch(/not valid JSON/);
+  });
+  it('says when an error carries no body, naming a server error for 5xx', async () => {
+    server.use(
+      http.get('http://wp.test/api/repos/7/pipelines/1', () => new HttpResponse(null, { status: 502 })),
+      http.get('http://wp.test/api/repos/7/pipelines/2', () => new HttpResponse('  ', { status: 404 })),
+    );
+    expect((await failure(client.get('/repos/7/pipelines/1'))).detail).toBe('server error with no response body');
+    expect((await failure(client.get('/repos/7/pipelines/2'))).detail).toBe('no response body');
+  });
+
+  it('falls back to a JSON error field, then to the raw body', async () => {
+    server.use(
+      http.get('http://wp.test/api/repos/7/pipelines/1', () =>
+        HttpResponse.json({ error: 'repo is inactive' }, { status: 400 }),
+      ),
+      http.get('http://wp.test/api/repos/7/pipelines/2', () => HttpResponse.json({ message: '' }, { status: 400 })),
+      http.get('http://wp.test/api/repos/7/pipelines/3', () => HttpResponse.json({ code: 7 }, { status: 400 })),
+      http.get('http://wp.test/api/repos/7/pipelines/4', () => HttpResponse.json('quoted', { status: 400 })),
+    );
+    expect((await failure(client.get('/repos/7/pipelines/1'))).detail).toBe('repo is inactive');
+    expect((await failure(client.get('/repos/7/pipelines/2'))).detail).toBe('{"message":""}');
+    expect((await failure(client.get('/repos/7/pipelines/3'))).detail).toBe('{"code":7}');
+    expect((await failure(client.get('/repos/7/pipelines/4'))).detail).toBe('"quoted"');
+  });
+
+  it('trims and truncates a long error detail to 200 characters', async () => {
+    const long = 'x'.repeat(250);
+    server.use(
+      http.get('http://wp.test/api/repos/7/pipelines/1', () => HttpResponse.json({ message: long }, { status: 400 })),
+      http.get('http://wp.test/api/repos/7/pipelines/2', () => HttpResponse.text(`  ${long}  `, { status: 400 })),
+    );
+    const expected = `${'x'.repeat(200)}...`;
+    expect((await failure(client.get('/repos/7/pipelines/1'))).detail).toBe(expected);
+    expect((await failure(client.get('/repos/7/pipelines/2'))).detail).toBe(expected);
+  });
+
+  it('truncates the body echoed back for invalid JSON', async () => {
+    server.use(http.get('http://wp.test/api/user/repos', () => HttpResponse.text('y'.repeat(300), { status: 200 })));
+    const error = await failure(client.get('/user/repos'));
+    expect(error.detail).toBe(`response was not valid JSON: ${'y'.repeat(200)}...`);
+    expect(error.status).toBe(200);
+  });
+
+  it('returns undefined for an empty POST body, while GET rejects a 204', async () => {
+    server.use(
+      http.post('http://wp.test/api/repos/7/pipelines/42/cancel', () => new HttpResponse('', { status: 200 })),
+      http.get('http://wp.test/api/user/repos', () => new HttpResponse(null, { status: 204 })),
+    );
+    await expect(client.post('/repos/7/pipelines/42/cancel')).resolves.toBeUndefined();
+    const error = await failure(client.get('/user/repos'));
+    expect(error.status).toBe(204);
+    expect(error.message).toBe('Woodpecker returned 204 for GET /api/user/repos: empty response where JSON was expected');
+  });
+
+  it('wraps a fetch failure without a cause, using its own message', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('fetch failed'));
+    const error = await failure(client.get('/user/repos'));
+    expect(error.status).toBeUndefined();
+    expect(error.message).toBe('Cannot reach Woodpecker at http://wp.test for GET /api/user/repos: fetch failed');
+  });
+
+  it('wraps a non-Error fetch rejection as text', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce('socket hang up');
+    const error = await failure(client.get('/user/repos'));
+    expect(error.detail).toBe('socket hang up');
   });
 });

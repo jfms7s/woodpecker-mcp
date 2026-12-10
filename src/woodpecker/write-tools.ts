@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { hasStatus } from '../http/errors.js';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
 import type { WoodpeckerClient } from './client.js';
-import { confirmInput, pipelineNumber, repoInput } from './inputs.js';
+import { confirmInput, pipelineInput, repoInput } from './inputs.js';
 import { loadPipeline } from './pipelines.js';
 import { RELEASE_TAG_PATTERN, defaultBranchOf, previewRelease, releaseMessage } from './release.js';
 import type { RepoResolver } from './repos.js';
@@ -10,6 +10,11 @@ import { summarisePipeline } from './shape.js';
 import { RELEASE_VARIABLE, type WpPipeline, type WpRepo } from './types.js';
 
 const WRITE = { readOnlyHint: false, openWorldHint: false } as const;
+const DESTRUCTIVE = { ...WRITE, destructiveHint: true, idempotentHint: false } as const;
+const DESTRUCTIVE_IDEMPOTENT = { ...WRITE, destructiveHint: true, idempotentHint: true } as const;
+
+/** One pipeline plus the confirm flag that gates the risky actions. */
+const CONFIRMED_PIPELINE_INPUT = { ...pipelineInput, confirm: confirmInput };
 
 /** Woodpecker answers 500, not 404, for a branch that doesn't exist (the poller's finding on 3.18.1). */
 async function trigger(
@@ -99,8 +104,8 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
       name: 'woodpecker_restart_pipeline',
       description:
         'Re-run a whole pipeline on the same commit with its original variables. A pipeline that carried RELEASE_TAG is a release: without confirm=true this only previews it.',
-      inputSchema: { repo: repoInput, number: pipelineNumber, confirm: confirmInput },
-      annotations: { ...WRITE, destructiveHint: true, idempotentHint: false },
+      inputSchema: CONFIRMED_PIPELINE_INPUT,
+      annotations: DESTRUCTIVE,
       handler: async ({ repo, number, confirm }) => {
         const target = await repos.resolve(repo);
         const original = await loadPipeline(client, target, number);
@@ -123,8 +128,8 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     defineTool({
       name: 'woodpecker_cancel_pipeline',
       description: 'Cancel a pending or running pipeline.',
-      inputSchema: { repo: repoInput, number: pipelineNumber },
-      annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
+      inputSchema: pipelineInput,
+      annotations: DESTRUCTIVE_IDEMPOTENT,
       handler: async ({ repo, number }) => {
         const target = await repos.resolve(repo);
         const current = await loadPipeline(client, target, number);
@@ -136,8 +141,8 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
       name: 'woodpecker_approve_pipeline',
       description:
         "Approve a pipeline that is blocked waiting for approval, so it runs its config on the cluster with the repo's secrets. Without confirm=true this only previews the blocked pipeline (event, author, commit, message, branch, and for a pull request its target branch, refspec and whether it comes from a fork) and approves nothing.",
-      inputSchema: { repo: repoInput, number: pipelineNumber, confirm: confirmInput },
-      annotations: { ...WRITE, destructiveHint: true, idempotentHint: false },
+      inputSchema: CONFIRMED_PIPELINE_INPUT,
+      annotations: DESTRUCTIVE,
       handler: async ({ repo, number, confirm }) => {
         const target = await repos.resolve(repo);
         const blocked = await requireBlocked(client, target, number);
@@ -149,8 +154,8 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     defineTool({
       name: 'woodpecker_decline_pipeline',
       description: 'Decline a pipeline that is blocked waiting for approval, so it never runs.',
-      inputSchema: { repo: repoInput, number: pipelineNumber },
-      annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
+      inputSchema: pipelineInput,
+      annotations: DESTRUCTIVE_IDEMPOTENT,
       handler: async ({ repo, number }) => {
         const target = await repos.resolve(repo);
         const blocked = await requireBlocked(client, target, number);
@@ -167,7 +172,7 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
         tag: z.string().regex(RELEASE_TAG_PATTERN, 'tag must look like vX.Y.Z').describe('Release tag, e.g. v1.2.3'),
         confirm: confirmInput,
       },
-      annotations: { ...WRITE, destructiveHint: true, idempotentHint: false },
+      annotations: DESTRUCTIVE,
       handler: async ({ repo, tag, confirm }) => {
         const target = await repos.resolve(repo);
         if (!confirm) return previewRelease(client, target, tag);

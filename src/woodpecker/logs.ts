@@ -13,14 +13,14 @@ export interface LogLine {
   text: string;
 }
 
-export interface LogQuery {
+interface LogQuery {
   tail: number;
   grep?: string;
   fromLine?: number;
   toLine?: number;
 }
 
-export interface LogSelection {
+interface LogSelection {
   totalLines: number;
   matchedLines: number;
   returnedLines: number;
@@ -48,45 +48,59 @@ function format(line: LogLine): string {
   return `${line.number}: ${text}`;
 }
 
-export function selectLogLines(lines: LogLine[], query: LogQuery): LogSelection {
+/** Range then grep: the lines a query asks for, keeping their original numbers. */
+function matchLines(lines: LogLine[], query: LogQuery): LogLine[] {
   const { fromLine, toLine } = query;
   if (fromLine !== undefined && toLine !== undefined && fromLine > toLine) {
     throw new Error(`from_line (${fromLine}) is after to_line (${toLine})`);
   }
-
-  // Order matters and is documented: range, then grep, then tail, then caps.
   const from = fromLine ?? 1;
   const to = toLine ?? Number.POSITIVE_INFINITY;
   const needle = query.grep?.toLowerCase();
-  const matched = lines.filter(
+  return lines.filter(
     (l) => l.number >= from && l.number <= to && (needle === undefined || l.text.toLowerCase().includes(needle)),
   );
+}
 
-  const tail = Math.min(Math.max(query.tail, 1), MAX_LINES);
-  const formatted = matched.slice(-tail).map(format);
-
+/** Drops lines from the front until the rest (one newline each) fits in MAX_CHARS; returns how many it dropped. */
+function dropToCharCap(formatted: string[]): number {
   let size = formatted.reduce((sum, l) => sum + l.length + 1, 0);
   let start = 0;
   while (start < formatted.length && size > MAX_CHARS) {
     size -= (formatted[start]?.length ?? 0) + 1;
     start += 1;
   }
-  const kept = formatted.slice(start);
+  return start;
+}
 
+function selectionNote(kept: number, matched: number, capped: boolean): string | undefined {
   const notes: string[] = [];
-  if (kept.length < matched.length) {
+  if (kept < matched) {
     notes.push(
-      `Showing the last ${kept.length} of ${matched.length} matching lines; ask for an earlier part with from_line/to_line.`,
+      `Showing the last ${kept} of ${matched} matching lines; ask for an earlier part with from_line/to_line.`,
     );
   }
-  if (start > 0) notes.push(`Output capped at ${MAX_CHARS} characters.`);
+  if (capped) notes.push(`Output capped at ${MAX_CHARS} characters.`);
+  return notes.length > 0 ? notes.join(' ') : undefined;
+}
+
+export function selectLogLines(lines: LogLine[], query: LogQuery): LogSelection {
+  // Order matters and is documented: range, then grep, then tail, then caps.
+  const matched = matchLines(lines, query);
+
+  const tail = Math.min(Math.max(query.tail, 1), MAX_LINES);
+  const formatted = matched.slice(-tail).map(format);
+
+  const dropped = dropToCharCap(formatted);
+  const kept = formatted.slice(dropped);
+  const note = selectionNote(kept.length, matched.length, dropped > 0);
 
   return {
     totalLines: lines.length,
     matchedLines: matched.length,
     returnedLines: kept.length,
     omittedLines: lines.length - kept.length,
-    ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
+    ...(note !== undefined ? { note } : {}),
     lines: kept,
   };
 }
