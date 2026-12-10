@@ -1,13 +1,10 @@
 import { HttpResponse, http } from 'msw';
-import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createWoodpeckerHttpClient } from '../../src/http/client.js';
 import { createWoodpeckerClient } from '../../src/woodpecker/client.js';
+import { captureGetUrl, useMockServer } from '../support/msw.js';
 
-const server = setupServer();
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => server.resetHandlers());
-afterAll(() => server.close());
+const server = useMockServer();
 
 const client = createWoodpeckerClient(createWoodpeckerHttpClient({ baseUrl: 'http://wp.test', token: 't' }));
 
@@ -42,15 +39,9 @@ describe('createWoodpeckerClient', () => {
   });
 
   it('passes pipeline filters as query parameters', async () => {
-    let url: URL | undefined;
-    server.use(
-      http.get('http://wp.test/api/repos/7/pipelines', ({ request }) => {
-        url = new URL(request.url);
-        return HttpResponse.json([]);
-      }),
-    );
+    const seen = captureGetUrl(server, 'http://wp.test/api/repos/7/pipelines');
     await client.listPipelines(7, { branch: 'feat/x', event: 'manual', status: 'failure', page: 2, perPage: 50 });
-    expect(Object.fromEntries(url?.searchParams ?? [])).toEqual({
+    expect(Object.fromEntries(seen.url?.searchParams ?? [])).toEqual({
       branch: 'feat/x',
       event: 'manual',
       status: 'failure',

@@ -5,19 +5,16 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { HttpResponse, http } from 'msw';
-import { setupServer } from 'msw/node';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createWoodpeckerHttpClient } from '../../src/http/client.js';
 import { createServer } from '../../src/mcp/server.js';
 import { createWoodpeckerClient } from '../../src/woodpecker/client.js';
 import { createRepoResolver } from '../../src/woodpecker/repos.js';
 import { createWriteTools } from '../../src/woodpecker/write-tools.js';
+import { useMockServer } from '../support/msw.js';
 import { fakeClient, pipeline, repo } from '../woodpecker/fixtures.js';
 
-const woodpecker = setupServer();
-beforeAll(() => woodpecker.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => woodpecker.resetHandlers());
-afterAll(() => woodpecker.close());
+const woodpecker = useMockServer();
 
 async function connect(tools: Parameters<typeof createServer>[0]) {
   const server = createServer(tools);
