@@ -51,8 +51,28 @@ describe('run', () => {
     expect(startStdio).not.toHaveBeenCalled();
     expect(proc.once.mock.calls.map(([name]) => name)).toEqual(['SIGTERM', 'SIGINT']);
 
+    expect(console.error).toHaveBeenCalledWith('woodpecker-mcp: http transport listening on port 0');
     const health = await fetch(`http://localhost:${http?.port}/healthz`);
     expect(await health.text()).toBe('ok');
+    const initialize = (authorization: string) =>
+      fetch(`http://localhost:${http?.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          Authorization: authorization,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '0' } },
+        }),
+      });
+    expect((await initialize('Bearer wrong')).status).toBe(401);
+    const accepted = await initialize('Bearer mcp-token');
+    expect(accepted.status).toBe(200);
+    expect(await accepted.text()).toContain('"name":"woodpecker-mcp"');
 
     signal('SIGTERM');
     await vi.waitFor(() => expect(proc.exit).toHaveBeenCalledWith(0));
