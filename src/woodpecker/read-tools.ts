@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { defineTool, type ToolDefinition } from '../mcp/types.js';
 import type { WoodpeckerClient } from './client.js';
-import { pipelineNumber, repoInput } from './inputs.js';
+import { pipelineInput, pipelineNumber, repoInput } from './inputs.js';
 import { DEFAULT_TAIL, MAX_LINES, decodeLogEntries, selectLogLines } from './logs.js';
 import { findStep, loadPipeline } from './pipelines.js';
 import type { RepoResolver } from './repos.js';
@@ -55,8 +55,7 @@ export function createReadTools(client: WoodpeckerClient, repos: RepoResolver): 
       description:
         "Read a step's log. Returns numbered lines: by default the last 200. Filter with grep (case-insensitive) and narrow with from_line/to_line; applied in that order (range, grep, tail). Output is capped at 1000 lines and 50,000 characters.",
       inputSchema: {
-        repo: repoInput,
-        number: pipelineNumber,
+        ...pipelineInput,
         step: z
           .string()
           .min(1)
@@ -82,7 +81,7 @@ export function createReadTools(client: WoodpeckerClient, repos: RepoResolver): 
     defineTool({
       name: 'woodpecker_get_pipeline_config',
       description: 'Show the pipeline config files (YAML) a pipeline actually ran with.',
-      inputSchema: { repo: repoInput, number: pipelineNumber },
+      inputSchema: pipelineInput,
       annotations: READ,
       handler: async ({ repo, number }) => {
         const target = await repos.resolve(repo);
