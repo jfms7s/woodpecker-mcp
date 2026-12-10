@@ -30,7 +30,7 @@ export async function findReleaseRuns(
   return found;
 }
 
-export interface ReleasePreview {
+interface ReleasePreview {
   started: false;
   confirmRequired: true;
   repo: string;

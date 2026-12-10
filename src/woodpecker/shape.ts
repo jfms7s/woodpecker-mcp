@@ -9,7 +9,7 @@ import {
 
 const FAILED: ReadonlySet<string> = new Set(['failure', 'error', 'killed', 'declined']);
 
-export interface RepoSummary {
+interface RepoSummary {
   id: number;
   fullName: string;
   active: boolean;
@@ -18,7 +18,7 @@ export interface RepoSummary {
   lastPipeline?: { number: number; status: PipelineStatus; branch: string };
 }
 
-export interface PipelineSummary {
+interface PipelineSummary {
   number: number;
   status: PipelineStatus;
   event: string;
@@ -32,7 +32,7 @@ export interface PipelineSummary {
   releaseTag?: string;
 }
 
-export interface StepSummary {
+interface StepSummary {
   id: number;
   name: string;
   state: PipelineStatus;
@@ -41,14 +41,14 @@ export interface StepSummary {
   error?: string;
 }
 
-export interface WorkflowSummary {
+interface WorkflowSummary {
   name: string;
   state: PipelineStatus;
   error?: string;
   steps: StepSummary[];
 }
 
-export interface PipelineDetail extends PipelineSummary {
+interface PipelineDetail extends PipelineSummary {
   message: string;
   ref: string;
   forgeUrl?: string;
@@ -60,7 +60,7 @@ export function isoTime(unixSeconds: number | undefined): string | undefined {
   return unixSeconds ? new Date(unixSeconds * 1000).toISOString() : undefined;
 }
 
-export function durationSeconds(started?: number, finished?: number): number | undefined {
+function durationSeconds(started?: number, finished?: number): number | undefined {
   if (!started || !finished || finished < started) return undefined;
   return finished - started;
 }
