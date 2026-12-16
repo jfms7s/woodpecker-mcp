@@ -10,8 +10,6 @@ const ID = /^\d+$/;
 const FULL_NAME = /^[^/\s]+\/[^/\s]+$/;
 
 export function createRepoResolver(client: Pick<WoodpeckerClient, 'lookupRepo' | 'getRepo'>): RepoResolver {
-  // For the life of the process: repo ids and names don't change under us,
-  // and every tool call starts with a resolve.
   const cache = new Map<string, WpRepo>();
 
   const remember = (found: WpRepo): WpRepo => {
