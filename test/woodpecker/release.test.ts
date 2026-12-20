@@ -10,10 +10,13 @@ import {
 } from '../../src/woodpecker/release.js';
 import { fakeClient, pipeline, repo } from './fixtures.js';
 
-const fullPage = (from: number) => Array.from({ length: PAGE_SIZE }, (_, i) => pipeline({ number: from + i }));
+const fullPage = (from: number) =>
+  Array.from({ length: PAGE_SIZE }, (_, i) => pipeline({ number: from + i }));
 
 describe('RELEASE_TAG_PATTERN', () => {
-  it.each(['v1.2.3', 'v10.0.12', 'v0.0.0'])('accepts %s', (tag) => expect(RELEASE_TAG_PATTERN.test(tag)).toBe(true));
+  it.each(['v1.2.3', 'v10.0.12', 'v0.0.0'])('accepts %s', (tag) =>
+    expect(RELEASE_TAG_PATTERN.test(tag)).toBe(true),
+  );
   it.each(['1.2.3', 'v1.2', 'v1.2.3-rc1', ' v1.2.3', 'v1.2.3 ', 'latest'])('rejects %j', (tag) =>
     expect(RELEASE_TAG_PATTERN.test(tag)).toBe(false),
   );
@@ -42,8 +45,16 @@ describe('findReleaseRuns', () => {
       ]);
     const runs = await findReleaseRuns(fakeClient({ listPipelines }), repo, 'v1.2.3');
     expect(runs.map((p) => p.number)).toEqual([7]);
-    expect(listPipelines).toHaveBeenNthCalledWith(1, 7, { event: 'manual', page: 1, perPage: PAGE_SIZE });
-    expect(listPipelines).toHaveBeenNthCalledWith(2, 7, { event: 'manual', page: 2, perPage: PAGE_SIZE });
+    expect(listPipelines).toHaveBeenNthCalledWith(1, 7, {
+      event: 'manual',
+      page: 1,
+      perPage: PAGE_SIZE,
+    });
+    expect(listPipelines).toHaveBeenNthCalledWith(2, 7, {
+      event: 'manual',
+      page: 2,
+      perPage: PAGE_SIZE,
+    });
     expect(listPipelines).toHaveBeenCalledTimes(2);
   });
 
@@ -55,9 +66,33 @@ describe('findReleaseRuns', () => {
 });
 
 describe('previewRelease', () => {
+  it('mentions earlier runs only when there are some', async () => {
+    const none = await previewRelease(
+      fakeClient({ listPipelines: vi.fn(async () => []) }),
+      repo,
+      'v1.2.3',
+    );
+    expect(none.note).not.toMatch(/already has/);
+    expect(none.previousRuns).toEqual([]);
+
+    const some = await previewRelease(
+      fakeClient({
+        listPipelines: vi.fn(async () => [
+          pipeline({ number: 1, variables: { RELEASE_TAG: 'v1.2.3' } }),
+          pipeline({ number: 2, variables: { RELEASE_TAG: 'v1.2.3' } }),
+        ]),
+      }),
+      repo,
+      'v1.2.3',
+    );
+    expect(some.note).toMatch(/already has 2 release run\(s\), listed in previousRuns\. /);
+  });
+
   it('lists earlier runs of the tag and starts nothing', async () => {
     const client = fakeClient({
-      listPipelines: vi.fn(async () => [pipeline({ number: 12, status: 'success', variables: { RELEASE_TAG: 'v1.2.3' } })]),
+      listPipelines: vi.fn(async () => [
+        pipeline({ number: 12, status: 'success', variables: { RELEASE_TAG: 'v1.2.3' } }),
+      ]),
     });
     const preview = await previewRelease(client, repo, 'v1.2.3');
     expect(preview).toMatchObject({

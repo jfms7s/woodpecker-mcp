@@ -31,14 +31,57 @@ describe('summarisePipeline', () => {
   });
 
   it('shows RELEASE_TAG when the pipeline carries it', () => {
-    expect(summarisePipeline(pipeline({ variables: { RELEASE_TAG: 'v1.2.3' } })).releaseTag).toBe('v1.2.3');
+    expect(summarisePipeline(pipeline({ variables: { RELEASE_TAG: 'v1.2.3' } })).releaseTag).toBe(
+      'v1.2.3',
+    );
   });
 
   it('gives a running or not-yet-started pipeline no duration and no start time', () => {
-    expect(summarisePipeline(pipeline({ status: 'running', finished: 0 })).durationSeconds).toBeUndefined();
+    expect(
+      summarisePipeline(pipeline({ status: 'running', finished: 0 })).durationSeconds,
+    ).toBeUndefined();
     const pending = summarisePipeline(pipeline({ status: 'pending', started: 0, finished: 0 }));
     expect(pending.started).toBeUndefined();
     expect(pending.durationSeconds).toBeUndefined();
+  });
+});
+
+describe('durations', () => {
+  it('needs both a start and a finish, and is 0 when they are equal', () => {
+    expect(summarisePipeline(pipeline({ started: 100, finished: 100 })).durationSeconds).toBe(0);
+    expect(summarisePipeline(pipeline({ started: 100, finished: 101 })).durationSeconds).toBe(1);
+    expect(summarisePipeline(pipeline({ started: 100, finished: 99 }))).not.toHaveProperty(
+      'durationSeconds',
+    );
+    expect(summarisePipeline(pipeline({ started: 0, finished: 100 }))).not.toHaveProperty(
+      'durationSeconds',
+    );
+    expect(summarisePipeline(pipeline({ started: 100, finished: 0 }))).not.toHaveProperty(
+      'durationSeconds',
+    );
+  });
+
+  it('leaves the durationSeconds key off a pipeline or step without one', () => {
+    expect(summarisePipeline(pipeline({ finished: 0 }))).not.toHaveProperty('durationSeconds');
+    const detail = describePipeline(
+      pipeline({
+        workflows: [
+          {
+            id: 1,
+            pid: 1,
+            name: 'w',
+            state: 'running',
+            children: [{ ...step(2, 'build', 'running'), finished: 0 }],
+          },
+        ],
+      }),
+    );
+    expect(detail.workflows[0]?.steps[0]).toStrictEqual({
+      id: 2,
+      name: 'build',
+      state: 'running',
+      exitCode: 0,
+    });
   });
 });
 
@@ -48,7 +91,13 @@ describe('describePipeline', () => {
       pipeline({
         status: 'failure',
         workflows: [
-          { id: 1, pid: 1, name: 'lint', state: 'success', children: [step(11, 'eslint', 'success')] },
+          {
+            id: 1,
+            pid: 1,
+            name: 'lint',
+            state: 'success',
+            children: [step(11, 'eslint', 'success')],
+          },
           {
             id: 2,
             pid: 2,
@@ -72,12 +121,46 @@ describe('describePipeline', () => {
 
   it('keeps the full message and ref, and marks warnings', () => {
     const detail = describePipeline(
-      pipeline({ errors: [{ message: 'bad yaml' }, { message: 'deprecated key', is_warning: true }] }),
+      pipeline({
+        errors: [{ message: 'bad yaml' }, { message: 'deprecated key', is_warning: true }],
+      }),
     );
     expect(detail.message).toBe('fix: thing\n\nlonger body');
     expect(detail.ref).toBe('refs/heads/main');
     expect(detail.errors).toEqual(['bad yaml', 'warning: deprecated key']);
     expect(detail.workflows).toEqual([]);
+  });
+});
+
+describe('describePipeline optional parts', () => {
+  it('shows step and workflow errors and the forge url when present', () => {
+    const detail = describePipeline(
+      pipeline({
+        forge_url: 'https://git.example/jfms7s/budget-manager/commit/abc',
+        workflows: [
+          {
+            id: 1,
+            pid: 1,
+            name: 'w',
+            state: 'error',
+            error: 'bad config',
+            children: [{ ...step(2, 'build', 'error'), error: 'image pull failed' }],
+          },
+        ],
+      }),
+    );
+    expect(detail.forgeUrl).toBe('https://git.example/jfms7s/budget-manager/commit/abc');
+    expect(detail.workflows[0]).toMatchObject({ name: 'w', error: 'bad config' });
+    expect(detail.workflows[0]?.steps[0]).toMatchObject({ error: 'image pull failed' });
+  });
+
+  it('leaves those keys off, and tolerates a workflow without children or a pipeline without errors', () => {
+    const detail = describePipeline(
+      pipeline({ errors: undefined, workflows: [{ id: 1, pid: 1, name: 'w', state: 'success' }] }),
+    );
+    expect(detail).not.toHaveProperty('forgeUrl');
+    expect(detail.errors).toEqual([]);
+    expect(detail.workflows).toStrictEqual([{ name: 'w', state: 'success', steps: [] }]);
   });
 });
 

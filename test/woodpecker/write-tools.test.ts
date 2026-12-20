@@ -14,7 +14,12 @@ function setup(overrides: Partial<WoodpeckerClient>) {
 const REPO = 'jfms7s/budget-manager';
 const status = (code: number) =>
   vi.fn(async () => {
-    throw new WoodpeckerApiError({ method: 'POST', path: '/api/repos/7/pipelines', status: code, detail: 'x' });
+    throw new WoodpeckerApiError({
+      method: 'POST',
+      path: '/api/repos/7/pipelines',
+      status: code,
+      detail: 'x',
+    });
   });
 
 describe('write tools', () => {
@@ -31,11 +36,27 @@ describe('write tools', () => {
     expect(tools.every((t) => t.annotations.readOnlyHint === false)).toBe(true);
   });
 
+  it('pins the full annotations of every write tool', () => {
+    const tools = createWriteTools(fakeClient(), createRepoResolver(fakeClient()));
+    const write = { readOnlyHint: false, openWorldHint: false };
+    expect(Object.fromEntries(tools.map((t) => [t.name, t.annotations]))).toEqual({
+      woodpecker_start_pipeline: { ...write, destructiveHint: false, idempotentHint: false },
+      woodpecker_restart_pipeline: { ...write, destructiveHint: true, idempotentHint: false },
+      woodpecker_cancel_pipeline: { ...write, destructiveHint: true, idempotentHint: true },
+      woodpecker_approve_pipeline: { ...write, destructiveHint: true, idempotentHint: false },
+      woodpecker_decline_pipeline: { ...write, destructiveHint: true, idempotentHint: true },
+      woodpecker_start_release: { ...write, destructiveHint: true, idempotentHint: false },
+    });
+  });
+
   describe('woodpecker_start_pipeline', () => {
     it('starts the branch with options of exactly {branch}', async () => {
       const createPipeline = vi.fn(async () => pipeline({ number: 43, branch: 'feat/x' }));
       const { call } = setup({ createPipeline });
-      const result = (await call('woodpecker_start_pipeline', { repo: REPO, branch: 'feat/x' })) as {
+      const result = (await call('woodpecker_start_pipeline', {
+        repo: REPO,
+        branch: 'feat/x',
+      })) as {
         started: boolean;
         pipeline: { number: number };
       };
@@ -59,19 +80,57 @@ describe('write tools', () => {
 
     it('reports a 204 as nothing started', async () => {
       const { call } = setup({ createPipeline: vi.fn(async () => undefined) });
-      await expect(call('woodpecker_start_pipeline', { repo: REPO, branch: 'docs' })).resolves.toEqual({
+      await expect(
+        call('woodpecker_start_pipeline', { repo: REPO, branch: 'docs' }),
+      ).resolves.toEqual({
         started: false,
-        message: 'No workflow in jfms7s/budget-manager runs on a manual event for branch "docs"; nothing was started.',
+        message:
+          'No workflow in jfms7s/budget-manager runs on a manual event for branch "docs"; nothing was started.',
       });
     });
 
     it('explains a 500 as a possibly missing branch, and a 404 as a missing branch', async () => {
       await expect(
-        setup({ createPipeline: status(500) }).call('woodpecker_start_pipeline', { repo: REPO, branch: 'gone' }),
+        setup({ createPipeline: status(500) }).call('woodpecker_start_pipeline', {
+          repo: REPO,
+          branch: 'gone',
+        }),
       ).rejects.toThrow(/answered 500 for branch "gone".*may not exist/);
       await expect(
-        setup({ createPipeline: status(404) }).call('woodpecker_start_pipeline', { repo: REPO, branch: 'gone' }),
-      ).rejects.toThrow('Woodpecker answered 404: branch "gone" was not found in jfms7s/budget-manager.');
+        setup({ createPipeline: status(404) }).call('woodpecker_start_pipeline', {
+          repo: REPO,
+          branch: 'gone',
+        }),
+      ).rejects.toThrow(
+        'Woodpecker answered 404: branch "gone" was not found in jfms7s/budget-manager.',
+      );
+    });
+  });
+
+  describe('errors from starting a pipeline', () => {
+    it('lets any other status through unchanged', async () => {
+      const boom = new WoodpeckerApiError({
+        method: 'POST',
+        path: '/api/x',
+        status: 502,
+        detail: 'bad gateway',
+      });
+      const createPipeline = vi.fn(async () => {
+        throw boom;
+      });
+      await expect(
+        setup({ createPipeline }).call('woodpecker_start_pipeline', { repo: REPO, branch: 'main' }),
+      ).rejects.toBe(boom);
+    });
+
+    it('applies the same branch hints to a confirmed release', async () => {
+      await expect(
+        setup({ createPipeline: status(500) }).call('woodpecker_start_release', {
+          repo: REPO,
+          tag: 'v1.2.3',
+          confirm: true,
+        }),
+      ).rejects.toThrow('the branch may not exist');
     });
   });
 
@@ -87,9 +146,15 @@ describe('write tools', () => {
     });
 
     it('with confirm, sends exactly the poller request', async () => {
-      const createPipeline = vi.fn(async () => pipeline({ number: 50, variables: { RELEASE_TAG: 'v1.2.3' } }));
+      const createPipeline = vi.fn(async () =>
+        pipeline({ number: 50, variables: { RELEASE_TAG: 'v1.2.3' } }),
+      );
       const { call } = setup({ createPipeline });
-      const result = (await call('woodpecker_start_release', { repo: REPO, tag: 'v1.2.3', confirm: true })) as {
+      const result = (await call('woodpecker_start_release', {
+        repo: REPO,
+        tag: 'v1.2.3',
+        confirm: true,
+      })) as {
         started: boolean;
         pipeline: { releaseTag: string };
       };
@@ -103,16 +168,35 @@ describe('write tools', () => {
 
     it.each(['1.2.3', 'v1.2', 'v1.2.3-rc1'])('rejects tag %j before any call', async (tag) => {
       const { call, client } = setup({});
-      await expect(call('woodpecker_start_release', { repo: REPO, tag, confirm: true })).rejects.toThrow();
+      await expect(
+        call('woodpecker_start_release', { repo: REPO, tag, confirm: true }),
+      ).rejects.toThrow();
       expect(client.lookupRepo).not.toHaveBeenCalled();
     });
   });
 
   describe('woodpecker_restart_pipeline', () => {
+    it('says so when a restart starts nothing', async () => {
+      const { call } = setup({
+        getPipeline: vi.fn(async () => pipeline()),
+        restartPipeline: vi.fn(async () => undefined),
+      });
+      await expect(
+        call('woodpecker_restart_pipeline', { repo: REPO, number: 42 }),
+      ).resolves.toEqual({
+        started: false,
+        restartOf: 42,
+        message:
+          'Woodpecker started nothing for pipeline 42 in jfms7s/budget-manager: no workflow matched.',
+      });
+    });
+
     it('restarts an ordinary pipeline', async () => {
       const restartPipeline = vi.fn(async () => pipeline({ number: 44 }));
       const { call } = setup({ getPipeline: vi.fn(async () => pipeline()), restartPipeline });
-      await expect(call('woodpecker_restart_pipeline', { repo: REPO, number: 42 })).resolves.toMatchObject({
+      await expect(
+        call('woodpecker_restart_pipeline', { repo: REPO, number: 42 }),
+      ).resolves.toMatchObject({
         started: true,
         restartOf: 42,
         pipeline: { number: 44 },
@@ -125,7 +209,9 @@ describe('write tools', () => {
         getPipeline: vi.fn(async () => pipeline({ variables: { RELEASE_TAG: 'v1.2.3' } })),
         listPipelines: vi.fn(async () => []),
       });
-      await expect(call('woodpecker_restart_pipeline', { repo: REPO, number: 42 })).resolves.toMatchObject({
+      await expect(
+        call('woodpecker_restart_pipeline', { repo: REPO, number: 42 }),
+      ).resolves.toMatchObject({
         started: false,
         confirmRequired: true,
         restartOf: 42,
@@ -155,7 +241,9 @@ describe('write tools', () => {
         getPipeline: vi.fn(async () => pipeline({ event: 'manual', ...fields })),
         restartPipeline,
       });
-      await expect(call('woodpecker_restart_pipeline', { repo: REPO, number: 42 })).resolves.toMatchObject({
+      await expect(
+        call('woodpecker_restart_pipeline', { repo: REPO, number: 42 }),
+      ).resolves.toMatchObject({
         started: true,
         restartOf: 42,
         pipeline: { number: 46 },
@@ -166,14 +254,20 @@ describe('write tools', () => {
 
   describe('approve, decline, cancel', () => {
     it('refuses to approve or decline a pipeline that is not blocked', async () => {
-      const { call, client } = setup({ getPipeline: vi.fn(async () => pipeline({ status: 'running' })) });
+      const { call, client } = setup({
+        getPipeline: vi.fn(async () => pipeline({ status: 'running' })),
+      });
       await expect(call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })).rejects.toThrow(
         'Pipeline 42 in jfms7s/budget-manager is running, not waiting for approval.',
       );
-      await expect(call('woodpecker_approve_pipeline', { repo: REPO, number: 42, confirm: true })).rejects.toThrow(
+      await expect(
+        call('woodpecker_approve_pipeline', { repo: REPO, number: 42, confirm: true }),
+      ).rejects.toThrow(
         'Pipeline 42 in jfms7s/budget-manager is running, not waiting for approval.',
       );
-      await expect(call('woodpecker_decline_pipeline', { repo: REPO, number: 42 })).rejects.toThrow(/not waiting/);
+      await expect(call('woodpecker_decline_pipeline', { repo: REPO, number: 42 })).rejects.toThrow(
+        /not waiting/,
+      );
       expect(client.approvePipeline).not.toHaveBeenCalled();
       expect(client.declinePipeline).not.toHaveBeenCalled();
     });
@@ -195,7 +289,10 @@ describe('write tools', () => {
 
     it('only previews an approval without confirm: no approve request', async () => {
       const { call, client } = setup({ getPipeline: vi.fn(async () => blockedPullRequest()) });
-      const result = (await call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })) as Record<string, unknown>;
+      const result = (await call('woodpecker_approve_pipeline', {
+        repo: REPO,
+        number: 42,
+      })) as Record<string, unknown>;
       expect(result).toMatchObject({
         approved: false,
         confirmRequired: true,
@@ -222,9 +319,14 @@ describe('write tools', () => {
 
     it('says plainly in the preview that a fork pull request runs code from a fork', async () => {
       const { call, client } = setup({
-        getPipeline: vi.fn(async () => blockedPullRequest({ from_fork: true, refspec: 'patch-1:main' })),
+        getPipeline: vi.fn(async () =>
+          blockedPullRequest({ from_fork: true, refspec: 'patch-1:main' }),
+        ),
       });
-      const result = (await call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })) as Record<string, unknown>;
+      const result = (await call('woodpecker_approve_pipeline', {
+        repo: REPO,
+        number: 42,
+      })) as Record<string, unknown>;
       expect(result).toMatchObject({
         approved: false,
         pipeline: { targetBranch: 'main', refspec: 'patch-1:main', fromFork: true },
@@ -234,9 +336,17 @@ describe('write tools', () => {
     });
 
     it('labels the branch of a blocked non-pull-request pipeline as branch', async () => {
-      const { call } = setup({ getPipeline: vi.fn(async () => pipeline({ status: 'blocked', event: 'push' })) });
-      const result = (await call('woodpecker_approve_pipeline', { repo: REPO, number: 42 })) as Record<string, unknown>;
-      expect(result).toMatchObject({ approved: false, pipeline: { branch: 'main', fromFork: false } });
+      const { call } = setup({
+        getPipeline: vi.fn(async () => pipeline({ status: 'blocked', event: 'push' })),
+      });
+      const result = (await call('woodpecker_approve_pipeline', {
+        repo: REPO,
+        number: 42,
+      })) as Record<string, unknown>;
+      expect(result).toMatchObject({
+        approved: false,
+        pipeline: { branch: 'main', fromFork: false },
+      });
       expect(result.pipeline).not.toHaveProperty('targetBranch');
       expect(result.note).toMatch(/a push pipeline on branch main/);
     });
@@ -255,7 +365,9 @@ describe('write tools', () => {
         approved: true,
         pipeline: { status: 'pending' },
       });
-      await expect(call('woodpecker_decline_pipeline', { repo: REPO, number: 42 })).resolves.toMatchObject({
+      await expect(
+        call('woodpecker_decline_pipeline', { repo: REPO, number: 42 }),
+      ).resolves.toMatchObject({
         declined: true,
         pipeline: { status: 'declined' },
       });
@@ -265,13 +377,18 @@ describe('write tools', () => {
 
     it('cancels and reports the status it had', async () => {
       const cancelPipeline = vi.fn(async () => undefined);
-      const { call } = setup({ getPipeline: vi.fn(async () => pipeline({ status: 'running' })), cancelPipeline });
-      await expect(call('woodpecker_cancel_pipeline', { repo: REPO, number: 42 })).resolves.toEqual({
-        canceled: true,
-        repo: REPO,
-        number: 42,
-        previousStatus: 'running',
+      const { call } = setup({
+        getPipeline: vi.fn(async () => pipeline({ status: 'running' })),
+        cancelPipeline,
       });
+      await expect(call('woodpecker_cancel_pipeline', { repo: REPO, number: 42 })).resolves.toEqual(
+        {
+          canceled: true,
+          repo: REPO,
+          number: 42,
+          previousStatus: 'running',
+        },
+      );
       expect(cancelPipeline).toHaveBeenCalledWith(7, 42);
     });
   });

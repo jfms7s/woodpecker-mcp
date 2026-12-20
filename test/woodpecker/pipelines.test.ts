@@ -47,6 +47,40 @@ describe('findStep', () => {
   });
 });
 
+describe('findStep names that contain digits', () => {
+  const digits: WpPipeline = pipeline({
+    workflows: [
+      {
+        id: 1,
+        pid: 1,
+        name: 'ci',
+        state: 'success',
+        children: [
+          { id: 2, pid: 2, ppid: 1, name: 'build2', state: 'success', exit_code: 0 },
+          { id: 3, pid: 3, ppid: 1, name: '2fast', state: 'success', exit_code: 0 },
+          { id: 5, pid: 4, ppid: 1, name: 'plain', state: 'success', exit_code: 0 },
+        ],
+      },
+      { id: 9, pid: 9, name: 'empty', state: 'success' },
+    ],
+  });
+
+  it('looks a trailing-digit or leading-digit name up by name, not as a step id', () => {
+    expect(findStep(digits, 'build2').id).toBe(2);
+    expect(findStep(digits, '2fast').id).toBe(3);
+    expect(findStep(digits, 'ci/2fast').id).toBe(3);
+  });
+
+  it('still reads an all-digit ref as a step id, ignoring surrounding whitespace', () => {
+    expect(findStep(digits, ' 5 ').name).toBe('plain');
+  });
+
+  it('copes with a workflow without children and a pipeline without workflows', () => {
+    expect(() => findStep(digits, 'nope')).toThrow('Steps: ci/build2, ci/2fast, ci/plain');
+    expect(() => findStep(pipeline({ workflows: undefined }), '1')).toThrow('Steps: (none)');
+  });
+});
+
 describe('loadPipeline', () => {
   const notFound = () =>
     vi.fn(async () => {
@@ -66,13 +100,18 @@ describe('loadPipeline', () => {
   });
 
   it('explains a missing latest pipeline', async () => {
-    await expect(loadPipeline(fakeClient({ getPipeline: notFound() }), repo, 'latest')).rejects.toThrow(
-      'jfms7s/budget-manager has no pipeline on its default branch yet',
-    );
+    await expect(
+      loadPipeline(fakeClient({ getPipeline: notFound() }), repo, 'latest'),
+    ).rejects.toThrow('jfms7s/budget-manager has no pipeline on its default branch yet');
   });
 
   it('rethrows other errors untouched', async () => {
-    const boom = new WoodpeckerApiError({ method: 'GET', path: '/api/x', status: 500, detail: 'x' });
+    const boom = new WoodpeckerApiError({
+      method: 'GET',
+      path: '/api/x',
+      status: 500,
+      detail: 'x',
+    });
     const client = fakeClient({
       getPipeline: vi.fn(async () => {
         throw boom;

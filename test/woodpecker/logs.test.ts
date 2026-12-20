@@ -44,6 +44,13 @@ describe('decodeLogEntries', () => {
   });
 });
 
+describe('decodeLogEntries line endings', () => {
+  it('splits an entry on bare LF and strips only one trailing newline', () => {
+    expect(decodeLogEntries([entry(0, 'a\nb\nc\n')]).map((l) => l.text)).toEqual(['a', 'b', 'c']);
+    expect(decodeLogEntries([entry(0, 'a\n\n')]).map((l) => l.text)).toEqual(['a', '']);
+  });
+});
+
 describe('selectLogLines', () => {
   it('returns the last `tail` lines with their numbers and says how many were left out', () => {
     const result = selectLogLines(numbered(300), { tail: 200 });
@@ -81,7 +88,10 @@ describe('selectLogLines', () => {
   });
 
   it('caps the output at MAX_CHARS, keeping the end', () => {
-    const result = selectLogLines(numbered(1000, () => 'x'.repeat(100)), { tail: 1000 });
+    const result = selectLogLines(
+      numbered(1000, () => 'x'.repeat(100)),
+      { tail: 1000 },
+    );
     const size = result.lines.reduce((sum, l) => sum + l.length + 1, 0);
     expect(size).toBeLessThanOrEqual(MAX_CHARS);
     expect(result.lines.at(-1)).toMatch(/^1000: /);
@@ -93,6 +103,50 @@ describe('selectLogLines', () => {
     expect(result.returnedLines).toBe(1);
     expect(result.lines[0]?.length).toBeLessThanOrEqual(MAX_LINE_CHARS + 40);
     expect(result.lines[0]).toMatch(/\[line truncated\]$/);
+  });
+
+  it('returns the single line when from_line equals to_line', () => {
+    const result = selectLogLines(numbered(5), { tail: 10, fromLine: 3, toLine: 3 });
+    expect(result.lines).toEqual(['3: line 3']);
+  });
+
+  /** `count` lines whose formatted form ("<n>: <text>") is exactly `width` characters long. */
+  const sized = (count: number, width: number): LogLine[] =>
+    numbered(count, () => '').map((l) => ({
+      ...l,
+      text: 'z'.repeat(width - `${l.number}: `.length),
+    }));
+
+  it('keeps output of exactly MAX_CHARS and caps it one character over', () => {
+    // 100 lines of 499 characters plus a newline each = 50,000.
+    const exact = selectLogLines(sized(100, 499), { tail: 1000 });
+    expect(exact.returnedLines).toBe(100);
+    expect(exact.note).toBeUndefined();
+
+    const lines = sized(100, 499);
+    const last = lines[99] as LogLine;
+    last.text += 'z';
+    const over = selectLogLines(lines, { tail: 1000 });
+    expect(over.returnedLines).toBe(99);
+    expect(over.omittedLines).toBe(1);
+    expect(over.lines[0]).toMatch(/^2: /);
+    expect(over.note).toMatch(
+      /Showing the last 99 of 100 matching lines.*capped at 50000 characters/,
+    );
+  });
+
+  it('counts the newline of each dropped line against the cap', () => {
+    // 501 lines of 99 characters plus a newline = 50,100: dropping one line gets exactly to the cap.
+    const result = selectLogLines(sized(501, 99), { tail: 1000 });
+    expect(result.returnedLines).toBe(500);
+    expect(result.lines[0]).toMatch(/^2: /);
+  });
+
+  it('truncates a line only past MAX_LINE_CHARS', () => {
+    const exact = selectLogLines([{ number: 1, text: 'a'.repeat(MAX_LINE_CHARS) }], { tail: 1 });
+    expect(exact.lines[0]).toBe(`1: ${'a'.repeat(MAX_LINE_CHARS)}`);
+    const over = selectLogLines([{ number: 1, text: 'a'.repeat(MAX_LINE_CHARS + 1) }], { tail: 1 });
+    expect(over.lines[0]).toBe(`1: ${'a'.repeat(MAX_LINE_CHARS)} [line truncated]`);
   });
 
   it('returns an empty selection for a step with no output yet', () => {
