@@ -22,5 +22,5 @@ export default {
   concurrency: 2,
   timeoutMS: 10000,
   timeoutFactor: 2,
-  thresholds: { high: 80, low: 60, break: 76 }, // floor(baseline 81.4) - 5
+  thresholds: { high: 80, low: 60, break: 86 }, // floor(91.76 on 2026-12-20) - 5
 };
