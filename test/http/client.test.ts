@@ -145,22 +145,23 @@ describe('createWoodpeckerHttpClient', () => {
     const error = await failure(client.get('/user/repos'));
     expect(error.detail).toMatch(/not valid JSON/);
   });
-  it('says when an error carries no body, naming a server error for 5xx', async () => {
-    server.use(
-      http.get(
-        'http://wp.test/api/repos/7/pipelines/1',
-        () => new HttpResponse(null, { status: 502 }),
-      ),
-      http.get(
-        'http://wp.test/api/repos/7/pipelines/2',
-        () => new HttpResponse('  ', { status: 404 }),
-      ),
-    );
-    expect((await failure(client.get('/repos/7/pipelines/1'))).detail).toBe(
-      'server error with no response body',
-    );
-    expect((await failure(client.get('/repos/7/pipelines/2'))).detail).toBe('no response body');
-  });
+  it.each([
+    { status: 502, body: null, detail: 'server error with no response body' },
+    { status: 500, body: null, detail: 'server error with no response body' },
+    { status: 499, body: null, detail: 'no response body' },
+    { status: 404, body: '  ', detail: 'no response body' },
+  ])(
+    'says $status with a blank body is "$detail" (server error from 500 up)',
+    async ({ status, body, detail }) => {
+      server.use(
+        http.get(
+          'http://wp.test/api/repos/7/pipelines/1',
+          () => new HttpResponse(body, { status }),
+        ),
+      );
+      expect((await failure(client.get('/repos/7/pipelines/1'))).detail).toBe(detail);
+    },
+  );
 
   it('falls back to a JSON error field, then to the raw body', async () => {
     server.use(
@@ -238,23 +239,6 @@ describe('createWoodpeckerHttpClient', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce('socket hang up');
     const error = await failure(client.get('/user/repos'));
     expect(error.detail).toBe('socket hang up');
-  });
-
-  it('names a server error from 500 up, and a plain empty body below it', async () => {
-    server.use(
-      http.get(
-        'http://wp.test/api/repos/7/pipelines/1',
-        () => new HttpResponse(null, { status: 500 }),
-      ),
-      http.get(
-        'http://wp.test/api/repos/7/pipelines/2',
-        () => new HttpResponse(null, { status: 499 }),
-      ),
-    );
-    expect((await failure(client.get('/repos/7/pipelines/1'))).detail).toBe(
-      'server error with no response body',
-    );
-    expect((await failure(client.get('/repos/7/pipelines/2'))).detail).toBe('no response body');
   });
 
   it('keeps a detail of exactly 200 characters whole', async () => {
