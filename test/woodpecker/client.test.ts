@@ -1,14 +1,18 @@
 import { HttpResponse, http } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { createWoodpeckerHttpClient } from '../../src/http/client.js';
 import { createWoodpeckerClient } from '../../src/woodpecker/client.js';
 import { captureGetUrl, useMockServer } from '../support/msw.js';
 
 const server = useMockServer();
 
-const client = createWoodpeckerClient(
-  createWoodpeckerHttpClient({ baseUrl: 'http://wp.test', token: 't' }),
-);
+// Built per test, not at module load, so Stryker's per-test coverage links each wrapper to the test that calls it.
+let client: ReturnType<typeof createWoodpeckerClient>;
+beforeEach(() => {
+  client = createWoodpeckerClient(
+    createWoodpeckerHttpClient({ baseUrl: 'http://wp.test', token: 't' }),
+  );
+});
 
 function capturePost(url: string, reply: () => Response) {
   const seen: Array<{ body: string; search: string }> = [];
