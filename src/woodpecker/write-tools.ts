@@ -28,9 +28,26 @@ function isFromFork(found: WpPipeline): boolean {
   return found.from_fork !== undefined && found.from_fork !== false;
 }
 
+/**
+ * With `require_approval: all_events` any event but these two can be `blocked` (server/pipeline/gated.go, v3.19.0).
+ * Canceling it then leaves `canceled` or `killed` with no start time; a failed config fetch leaves `error` with one.
+ * Nothing else in the API tells such a run from an approved one (`reviewed` is copied to restarts, even of a
+ * declined run).
+ */
+function mayHaveLeftBlockedUnapproved(found: WpPipeline): boolean {
+  if (found.event === 'manual' || found.event === 'cron') return false;
+  if (found.status === 'error') return true;
+  return (found.status === 'canceled' || found.status === 'killed') && !found.started;
+}
+
 /** A restart does not ask for approval again, so anything that may never have been approved needs confirm. */
 function mayBeUnapproved(found: WpPipeline): boolean {
-  return !RESTARTABLE_STATUSES.has(found.status) || !OWN_CODE_EVENTS.has(found.event) || isFromFork(found);
+  return (
+    !RESTARTABLE_STATUSES.has(found.status) ||
+    !OWN_CODE_EVENTS.has(found.event) ||
+    isFromFork(found) ||
+    mayHaveLeftBlockedUnapproved(found)
+  );
 }
 
 /** Woodpecker answers 500, not 404, for a branch that doesn't exist (the poller's finding on 3.18.1). */
@@ -116,7 +133,18 @@ async function previewRestart(
   original: WpPipeline,
   tag: string | undefined,
 ) {
-  const release = tag === undefined ? undefined : await previewRelease(client, repo, tag);
+  if (original.status === 'blocked') {
+    const { pipeline, subject } = describeRun(repo, original);
+    return {
+      started: false,
+      repo: repo.full_name,
+      pipeline,
+      note:
+        `Nothing was started. ${subject}It is blocked, waiting for approval, and Woodpecker refuses to restart ` +
+        'a blocked pipeline. Use woodpecker_approve_pipeline instead; it previews what would run first.',
+    };
+  }
+  const release = tag === undefined ? undefined : await previewRelease(client, repo, tag, original);
   if (!mayBeUnapproved(original)) return release;
   const { pipeline, subject, config } = describeRun(repo, original);
   const warning =
@@ -153,7 +181,7 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     defineTool({
       name: 'woodpecker_restart_pipeline',
       description:
-        "Re-run a whole pipeline on the same commit with its original variables. Without confirm=true this only previews a release (a pipeline that carried RELEASE_TAG) or a pipeline that may never have been approved: a pull request, one from a fork, a declined or blocked one, or one with a status or event this server doesn't know.",
+        "Re-run a whole pipeline on the same commit with its original variables. Without confirm=true this only previews a release (a pipeline that carried RELEASE_TAG) or a pipeline that may never have been approved: a pull request, one from a fork, a declined or blocked one, one (other than manual or cron) that errored or was canceled or killed before it started, or one with a status or event this server doesn't know. Woodpecker refuses to restart a blocked pipeline; approve it instead.",
       inputSchema: CONFIRMED_PIPELINE_INPUT,
       annotations: DESTRUCTIVE,
       handler: async ({ repo, number, confirm }) => {

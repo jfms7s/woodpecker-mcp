@@ -26,7 +26,7 @@ async function connect(tools: Parameters<typeof createServer>[0]) {
 }
 
 /** Serves `original` as pipeline 42 and counts the restart requests that reach Woodpecker. */
-async function restartable(original: WpPipeline) {
+async function restartable(original: WpPipeline, answer?: () => Response) {
   const restarts: string[] = [];
   woodpecker.use(
     http.get('http://wp.test/api/repos/lookup/jfms7s/budget-manager', () => HttpResponse.json(repo)),
@@ -34,7 +34,7 @@ async function restartable(original: WpPipeline) {
     http.get('http://wp.test/api/repos/7/pipelines/42', () => HttpResponse.json(original)),
     http.post('http://wp.test/api/repos/7/pipelines/42', ({ request }) => {
       restarts.push(request.url);
-      return HttpResponse.json(pipeline({ number: 43, status: 'pending' }));
+      return answer?.() ?? HttpResponse.json(pipeline({ number: 43, status: 'pending' }));
     }),
   );
   const wp = createWoodpeckerClient(createWoodpeckerHttpClient({ baseUrl: 'http://wp.test', token: 't' }));
@@ -57,7 +57,6 @@ const raw = (fields: Record<string, unknown>) => pipeline(fields as Partial<WpPi
 describe('restart of a pipeline that was never approved', () => {
   it.each<[string, WpPipeline]>([
     ['declined', pipeline({ event: 'push', status: 'declined' })],
-    ['blocked', pipeline({ event: 'push', status: 'blocked' })],
     ['from a fork', pipeline({ event: 'push', from_fork: true })],
     ['a pull_request run', pipeline({ event: 'pull_request' })],
     ['a pull_request run canceled while blocked', pipeline({ event: 'pull_request', status: 'canceled' })],
@@ -69,6 +68,18 @@ describe('restart of a pipeline that was never approved', () => {
     ['no event', raw({ event: undefined })],
     ['a null fork field', raw({ from_fork: null })],
     ['a string fork field', raw({ from_fork: 'false' })],
+    // With require_approval=all_events these can be blocked, then canceled: they never started.
+    ['a push canceled before it started', pipeline({ event: 'push', status: 'canceled', started: 0 })],
+    ['a push killed before it started', pipeline({ event: 'push', status: 'killed', started: 0 })],
+    ['a tag run canceled before it started', pipeline({ event: 'tag', status: 'canceled', started: 0 })],
+    ['a release run killed before it started', pipeline({ event: 'release', status: 'killed', started: 0 })],
+    ['a deployment canceled with no start time', raw({ event: 'deployment', status: 'canceled', started: undefined })],
+    // A blocked run whose config fetch failed is an error that carries a start time.
+    ['an errored push', pipeline({ event: 'push', status: 'error' })],
+    ['an errored tag run', pipeline({ event: 'tag', status: 'error' })],
+    ['an errored release run', pipeline({ event: 'release', status: 'error' })],
+    ['an errored deployment', pipeline({ event: 'deployment', status: 'error' })],
+    ['an errored push marked reviewed', raw({ event: 'push', status: 'error', reviewed: 1760000005 })],
   ])('%s: previews, and restarts only with confirm=true', async (_label, original) => {
     const { call, restarts } = await restartable(original);
 
@@ -90,6 +101,31 @@ describe('restart of a pipeline that was never approved', () => {
     expect(restarts).toHaveLength(1);
   });
 
+  it('does not promise a restart of a blocked pipeline, which Woodpecker refuses', async () => {
+    const { call, restarts } = await restartable(
+      pipeline({ event: 'push', status: 'blocked', variables: { RELEASE_TAG: 'v1.2.3' } }),
+      () => new HttpResponse('cannot restart a pipeline with status blocked', { status: 400 }),
+    );
+
+    for (const args of [{}, { confirm: false }]) {
+      const { body } = await call(args);
+      expect(body).toMatchObject({
+        started: false,
+        restartOf: 42,
+        repo: 'jfms7s/budget-manager',
+        pipeline: { number: 42, status: 'blocked', commit: 'abcdef12', releaseTag: 'v1.2.3' },
+      });
+      expect(body).not.toHaveProperty('confirmRequired');
+      expect(body.note).toMatch(/Nothing was started.*woodpecker_approve_pipeline/s);
+      expect(body.note).not.toMatch(/confirm=true|Restarting runs/);
+    }
+    expect(restarts).toHaveLength(0);
+
+    const confirmed = await call({ confirm: true });
+    expect(confirmed.isError).toBe(true);
+    expect(confirmed.body).toMatch(/400/);
+  });
+
   it('says what would run for a fork pull request', async () => {
     const { call } = await restartable(
       pipeline({ event: 'pull_request', status: 'declined', from_fork: true, refspec: 'patch-1:main' }),
@@ -101,9 +137,9 @@ describe('restart of a pipeline that was never approved', () => {
     expect(body.note).toMatch(/from commit abcdef12 by jfms7s/);
   });
 
-  it('a release that is also unapproved gets both previews', async () => {
+  it('a release that is also unapproved gets both previews, naming the original branch and commit', async () => {
     const { call, restarts } = await restartable(
-      pipeline({ status: 'declined', from_fork: true, variables: { RELEASE_TAG: 'v1.2.3' } }),
+      pipeline({ status: 'declined', from_fork: true, branch: 'patch-1', variables: { RELEASE_TAG: 'v1.2.3' } }),
     );
     const { body } = await call();
     expect(body).toMatchObject({
@@ -111,11 +147,26 @@ describe('restart of a pipeline that was never approved', () => {
       confirmRequired: true,
       restartOf: 42,
       tag: 'v1.2.3',
+      branch: 'patch-1',
+      commit: 'abcdef12',
       previousRuns: [],
       pipeline: { status: 'declined', fromFork: true, releaseTag: 'v1.2.3' },
     });
-    expect(body.note).toMatch(/v1\.2\.3 release on main/);
+    expect(body.note).toMatch(/re-runs the v1\.2\.3 release from commit abcdef12 on branch patch-1/);
+    expect(body.note).not.toMatch(/\bmain\b/);
     expect(body.note).toMatch(/code comes from a fork/);
+    expect(restarts).toHaveLength(0);
+  });
+
+  it('a finished release restart preview names the original branch and commit', async () => {
+    const { call, restarts } = await restartable(
+      pipeline({ branch: 'release-1', variables: { RELEASE_TAG: 'v1.2.3' } }),
+    );
+    const { body } = await call();
+    expect(body).toMatchObject({ confirmRequired: true, branch: 'release-1', commit: 'abcdef12' });
+    expect(body.note).toMatch(/Nothing was started.*confirm=true/s);
+    expect(body.note).toMatch(/re-runs the v1\.2\.3 release from commit abcdef12 on branch release-1/);
+    expect(body.note).not.toMatch(/\bmain\b/);
     expect(restarts).toHaveLength(0);
   });
 
@@ -129,6 +180,12 @@ describe('restart of a pipeline that was never approved', () => {
     ['release', { event: 'release' }],
     ['deployment', { event: 'deployment' }],
     ['explicitly non-fork push', { event: 'push', from_fork: false }],
+    ['canceled-after-starting push', { event: 'push', status: 'canceled' }],
+    ['killed-after-starting push', { event: 'push', status: 'killed' }],
+    ['never-started canceled manual', { event: 'manual', status: 'canceled', started: 0 }],
+    ['never-started killed cron', { event: 'cron', status: 'killed', started: 0 }],
+    ['errored manual', { event: 'manual', status: 'error' }],
+    ['errored cron', { event: 'cron', status: 'error' }],
   ])('a routine %s run restarts without confirm', async (_label, fields) => {
     const { call, restarts } = await restartable(pipeline(fields));
     expect((await call()).body).toMatchObject({ started: true, restartOf: 42 });

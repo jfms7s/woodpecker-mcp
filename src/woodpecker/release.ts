@@ -36,16 +36,23 @@ interface ReleasePreview {
   repo: string;
   branch: string;
   tag: string;
+  commit?: string;
   previousRuns: Array<{ number: number; status: string; created?: string }>;
   note: string;
 }
 
+/** With `restartOf` it previews restarting that run, which re-runs its own commit, not the default branch. */
 export async function previewRelease(
   client: Pick<WoodpeckerClient, 'listPipelines'>,
   repo: WpRepo,
   tag: string,
+  restartOf?: WpPipeline,
 ): Promise<ReleasePreview> {
-  const branch = defaultBranchOf(repo);
+  const branch = restartOf ? restartOf.branch : defaultBranchOf(repo);
+  const commit = restartOf?.commit.slice(0, 8);
+  const action = restartOf
+    ? `restart pipeline ${restartOf.number}, which re-runs the ${tag} release from commit ${commit} on branch ${branch}`
+    : `run the ${tag} release on ${branch}`;
   const runs = await findReleaseRuns(client, repo, tag);
   const earlier =
     runs.length > 0 ? `This tag already has ${runs.length} release run(s), listed in previousRuns. ` : '';
@@ -55,12 +62,13 @@ export async function previewRelease(
     repo: repo.full_name,
     branch,
     tag,
+    ...(commit ? { commit } : {}),
     previousRuns: runs.map((p) => {
       const created = isoTime(p.created);
       return { number: p.number, status: p.status, ...(created ? { created } : {}) };
     }),
     note:
-      `Nothing was started. Call again with confirm=true to run the ${tag} release on ${branch}. ` +
+      `Nothing was started. Call again with confirm=true to ${action}. ` +
       earlier +
       "The tag itself isn't checked here: the release pipeline's clone step fails if it doesn't exist, " +
       'and a release pipeline that checks for an already-published image stops before publishing it again.',
