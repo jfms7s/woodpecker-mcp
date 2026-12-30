@@ -2,7 +2,7 @@
 
 An MCP server for [Woodpecker CI](https://woodpecker-ci.org) (built against v3.19). It lets an LLM client read pipelines, steps, logs and pipeline config, and start, restart, cancel, approve, decline and release pipelines.
 
-**Important:** every connected client can start, cancel and release pipelines. Releases, approvals and restarts of unapproved pipelines are gated: `woodpecker_start_release`, `woodpecker_approve_pipeline`, and a restart of a pipeline that carried `RELEASE_TAG` or may never have been approved (a pull request, from a fork, declined, blocked, errored or canceled or killed before it started unless manual or cron, or with a status or event this server doesn't know) only preview unless called with `confirm=true`. Give the server a token from a **dedicated, non-admin Woodpecker user** (see [Identity](#identity)), never an admin's token.
+**Important:** every connected client can start, cancel and release pipelines. Releases, approvals and restarts of unapproved pipelines are gated: `woodpecker_start_release`, `woodpecker_approve_pipeline`, and a restart of a pipeline that carried `RELEASE_TAG` or may never have been approved (a pull request, from a fork, declined, blocked, errored, or canceled or killed before it started (those last three unless manual or cron), or with a status or event this server doesn't know) only preview unless called with `confirm=true`. Give the server a token from a **dedicated, non-admin Woodpecker user** (see [Identity](#identity)), never an admin's token.
 
 ## Tools
 

@@ -181,7 +181,7 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     defineTool({
       name: 'woodpecker_restart_pipeline',
       description:
-        "Re-run a whole pipeline on the same commit with its original variables. Without confirm=true this only previews a release (a pipeline that carried RELEASE_TAG) or a pipeline that may never have been approved: a pull request, one from a fork, a declined or blocked one, one (other than manual or cron) that errored or was canceled or killed before it started, or one with a status or event this server doesn't know. Woodpecker refuses to restart a blocked pipeline; approve it instead.",
+        "Re-run a whole pipeline on the same commit with its original variables. Without confirm=true this only previews a release (a pipeline that carried RELEASE_TAG) or a pipeline that may never have been approved: a pull request, one from a fork, a declined or blocked one, one (other than manual or cron) that errored, or that was canceled or killed before it started, or one with a status or event this server doesn't know. Woodpecker refuses to restart a blocked pipeline; approve it instead.",
       inputSchema: CONFIRMED_PIPELINE_INPUT,
       annotations: DESTRUCTIVE,
       handler: async ({ repo, number, confirm }) => {
