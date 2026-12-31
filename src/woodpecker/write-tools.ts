@@ -7,7 +7,7 @@ import { loadPipeline } from './pipelines.js';
 import { RELEASE_TAG_PATTERN, defaultBranchOf, previewRelease, releaseMessage } from './release.js';
 import type { RepoResolver } from './repos.js';
 import { summarisePipeline } from './shape.js';
-import { RELEASE_VARIABLE, type WpPipeline, type WpRepo } from './types.js';
+import { PIPELINE_STATUSES, RELEASE_VARIABLE, type WpPipeline, type WpRepo } from './types.js';
 
 const WRITE = { readOnlyHint: false, openWorldHint: false } as const;
 const DESTRUCTIVE = { ...WRITE, destructiveHint: true, idempotentHint: false } as const;
@@ -15,6 +15,40 @@ const DESTRUCTIVE_IDEMPOTENT = { ...WRITE, destructiveHint: true, idempotentHint
 
 /** One pipeline plus the confirm flag that gates the risky actions. */
 const CONFIRMED_PIPELINE_INPUT = { ...pipelineInput, confirm: confirmInput };
+
+/** Events that build the repo's own code. A pull request event, or one this server doesn't know, is not here. */
+const OWN_CODE_EVENTS: ReadonlySet<string> = new Set(['push', 'tag', 'release', 'deployment', 'cron', 'manual']);
+/** Every known status except `blocked` and `declined`, the two that say the pipeline was not approved. */
+const RESTARTABLE_STATUSES: ReadonlySet<string> = new Set(
+  PIPELINE_STATUSES.filter((status) => status !== 'blocked' && status !== 'declined'),
+);
+
+/** Woodpecker sends `from_fork` only when true (`omitempty`), so absent means no; any other value counts as a fork. */
+function isFromFork(found: WpPipeline): boolean {
+  return found.from_fork !== undefined && found.from_fork !== false;
+}
+
+/**
+ * With `require_approval: all_events` any event but these two can be `blocked` (server/pipeline/gated.go, v3.19.0).
+ * Canceling it then leaves `canceled` or `killed` with no start time; a failed config fetch leaves `error` with one.
+ * Nothing else in the API tells such a run from an approved one (`reviewed` is copied to restarts, even of a
+ * declined run).
+ */
+function mayHaveLeftBlockedUnapproved(found: WpPipeline): boolean {
+  if (found.event === 'manual' || found.event === 'cron') return false;
+  if (found.status === 'error') return true;
+  return (found.status === 'canceled' || found.status === 'killed') && !found.started;
+}
+
+/** A restart does not ask for approval again, so anything that may never have been approved needs confirm. */
+function mayBeUnapproved(found: WpPipeline): boolean {
+  return (
+    !RESTARTABLE_STATUSES.has(found.status) ||
+    !OWN_CODE_EVENTS.has(found.event) ||
+    isFromFork(found) ||
+    mayHaveLeftBlockedUnapproved(found)
+  );
+}
 
 /** Woodpecker answers 500, not 404, for a branch that doesn't exist (the poller's finding on 3.18.1). */
 async function trigger(
@@ -53,34 +87,78 @@ async function requireBlocked(client: WoodpeckerClient, repo: WpRepo, number: nu
 }
 
 /**
- * For pull request events Woodpecker stores the target (base) branch in `branch`; the source is only in
- * `refspec` ("source:target"), so the preview labels it `targetBranch` there.
+ * What approving or restarting `found` would run. For pull request events Woodpecker stores the target (base)
+ * branch in `branch`; the source is only in `refspec` ("source:target"), so the preview labels it `targetBranch`
+ * there.
  */
-function previewApproval(repo: WpRepo, blocked: WpPipeline) {
-  const { branch, ...summary } = summarisePipeline(blocked);
-  const pullRequest = blocked.event.startsWith('pull_request');
-  const fromFork = blocked.from_fork === true;
+function describeRun(repo: WpRepo, found: WpPipeline) {
+  const { branch, ...summary } = summarisePipeline(found);
+  const pullRequest = found.event?.startsWith('pull_request') === true;
+  const fromFork = isFromFork(found);
   const what = pullRequest
-    ? `a pull request into target branch ${branch}${blocked.refspec ? ` (refspec ${blocked.refspec})` : ''}`
-    : `a ${blocked.event} pipeline on branch ${branch}`;
+    ? `a pull request into target branch ${branch}${found.refspec ? ` (refspec ${found.refspec})` : ''}`
+    : `a ${found.event} pipeline on branch ${branch}`;
+  return {
+    pipeline: {
+      ...summary,
+      ...(pullRequest ? { targetBranch: branch } : { branch }),
+      ...(found.refspec ? { refspec: found.refspec } : {}),
+      fromFork,
+      ...(found.forge_url ? { forgeUrl: found.forge_url } : {}),
+      message: found.message,
+      ref: found.ref,
+    },
+    subject:
+      `Pipeline ${found.number} is ${what}. ` +
+      (fromFork ? `Its code comes from a fork, not from ${repo.full_name}. ` : ''),
+    config: `its config (from commit ${found.commit.slice(0, 8)} by ${found.author}) on the cluster with ${repo.full_name}'s secrets`,
+  };
+}
+
+function previewApproval(repo: WpRepo, blocked: WpPipeline) {
+  const { pipeline, subject, config } = describeRun(repo, blocked);
   return {
     approved: false,
     confirmRequired: true,
     repo: repo.full_name,
-    pipeline: {
-      ...summary,
-      ...(pullRequest ? { targetBranch: branch } : { branch }),
-      ...(blocked.refspec ? { refspec: blocked.refspec } : {}),
-      fromFork,
-      ...(blocked.forge_url ? { forgeUrl: blocked.forge_url } : {}),
-      message: blocked.message,
-      ref: blocked.ref,
-    },
-    note:
-      `Nothing was approved. Pipeline ${blocked.number} is ${what}. ` +
-      (fromFork ? `Its code comes from a fork, not from ${repo.full_name}. ` : '') +
-      `Approving runs its config (from commit ${blocked.commit.slice(0, 8)} by ${blocked.author}) on the cluster ` +
-      `with ${repo.full_name}'s secrets. Call again with confirm=true to approve it.`,
+    pipeline,
+    note: `Nothing was approved. ${subject}Approving runs ${config}. Call again with confirm=true to approve it.`,
+  };
+}
+
+/** A release, an unapproved pipeline, or both: the preview then carries what each of the two has to say. */
+async function previewRestart(
+  client: WoodpeckerClient,
+  repo: WpRepo,
+  original: WpPipeline,
+  tag: string | undefined,
+) {
+  if (original.status === 'blocked') {
+    const { pipeline, subject } = describeRun(repo, original);
+    return {
+      started: false,
+      repo: repo.full_name,
+      pipeline,
+      note:
+        `Nothing was started. ${subject}It is blocked, waiting for approval, and Woodpecker refuses to restart ` +
+        'a blocked pipeline. Use woodpecker_approve_pipeline instead; it previews what would run first.',
+    };
+  }
+  const release = tag === undefined ? undefined : await previewRelease(client, repo, tag, original);
+  if (!mayBeUnapproved(original)) return release;
+  const { pipeline, subject, config } = describeRun(repo, original);
+  const warning =
+    `${subject}Its status is ${original.status} and it may never have been approved. ` +
+    `Restarting runs ${config}, and Woodpecker does not ask for approval again.`;
+  return {
+    ...release,
+    started: false,
+    confirmRequired: true,
+    repo: repo.full_name,
+    pipeline,
+    note: release
+      ? `${release.note} ${warning}`
+      : `Nothing was started. ${warning} Call again with confirm=true to restart it.`,
   };
 }
 
@@ -103,7 +181,7 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
     defineTool({
       name: 'woodpecker_restart_pipeline',
       description:
-        'Re-run a whole pipeline on the same commit with its original variables. A pipeline that carried RELEASE_TAG is a release: without confirm=true this only previews it.',
+        "Re-run a whole pipeline on the same commit with its original variables. Without confirm=true this only previews a release (a pipeline that carried RELEASE_TAG) or a pipeline that may never have been approved: a pull request, one from a fork, a declined or blocked one, one (other than manual or cron) that errored, or that was canceled or killed before it started, or one with a status or event this server doesn't know. Woodpecker refuses to restart a blocked pipeline; approve it instead.",
       inputSchema: CONFIRMED_PIPELINE_INPUT,
       annotations: DESTRUCTIVE,
       handler: async ({ repo, number, confirm }) => {
@@ -112,8 +190,8 @@ export function createWriteTools(client: WoodpeckerClient, repos: RepoResolver):
         // Woodpecker serialises variables with `omitempty` (server/model/pipeline.go, v3.19.0): an absent
         // `variables` means the run had none, so it is not a release. A release always carries RELEASE_TAG.
         const tag = original.variables?.[RELEASE_VARIABLE];
-        if (tag !== undefined && !confirm) {
-          return { restartOf: number, ...(await previewRelease(client, target, tag)) };
+        if (!confirm && (tag !== undefined || mayBeUnapproved(original))) {
+          return { restartOf: number, ...(await previewRestart(client, target, original, tag)) };
         }
         const restarted = await client.restartPipeline(target.id, number);
         return restarted

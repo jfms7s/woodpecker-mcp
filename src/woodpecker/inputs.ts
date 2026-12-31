@@ -15,7 +15,7 @@ export const confirmInput = z
   .boolean()
   .default(false)
   .describe(
-    'Must be true to actually run it (start a release, approve a blocked pipeline). Without it the tool only previews what would run.',
+    'Must be true to actually run it (start a release, approve a blocked pipeline, restart a release or a pipeline that may never have been approved). Without it the tool only previews what would run.',
   );
 
 /** Inputs naming one pipeline. */

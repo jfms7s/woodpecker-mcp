@@ -2,7 +2,7 @@
 
 An MCP server for [Woodpecker CI](https://woodpecker-ci.org) (built against v3.19). It lets an LLM client read pipelines, steps, logs and pipeline config, and start, restart, cancel, approve, decline and release pipelines.
 
-**Important:** every connected client can start, cancel and release pipelines. Releases and approvals are gated: `woodpecker_start_release`, `woodpecker_approve_pipeline`, and a restart of a pipeline that carried `RELEASE_TAG` only preview unless called with `confirm=true`. Give the server a token from a **dedicated, non-admin Woodpecker user** (see [Identity](#identity)), never an admin's token.
+**Important:** every connected client can start, cancel and release pipelines. Releases, approvals and restarts of unapproved pipelines are gated: `woodpecker_start_release`, `woodpecker_approve_pipeline`, and a restart of a pipeline that carried `RELEASE_TAG` or may never have been approved (a pull request, from a fork, declined, blocked, errored, or canceled or killed before it started (those last three unless manual or cron), or with a status or event this server doesn't know) only preview unless called with `confirm=true`. Give the server a token from a **dedicated, non-admin Woodpecker user** (see [Identity](#identity)), never an admin's token.
 
 ## Tools
 
@@ -14,7 +14,7 @@ An MCP server for [Woodpecker CI](https://woodpecker-ci.org) (built against v3.1
 | `woodpecker_get_step_logs` | A step's log: last 200 lines by default, `grep`, `from_line`/`to_line`; capped at 1000 lines / 50,000 characters. |
 | `woodpecker_get_pipeline_config` | The YAML a pipeline ran with. |
 | `woodpecker_start_pipeline` | Manual run on a branch head, no variables. |
-| `woodpecker_restart_pipeline` | Re-run a pipeline; release pipelines need `confirm=true`. |
+| `woodpecker_restart_pipeline` | Re-run a pipeline. Woodpecker does not ask for approval again, so release pipelines and pipelines that may never have been approved (see above) need `confirm=true`; without it you get a preview. Woodpecker refuses to restart a blocked pipeline: use `woodpecker_approve_pipeline`. |
 | `woodpecker_cancel_pipeline` | Cancel a pending or running pipeline. |
 | `woodpecker_approve_pipeline` | Approve a pipeline waiting for approval, which runs its config on the cluster with the repo's secrets. Without `confirm=true` it approves nothing and returns a preview (`approved: false`, the pipeline's event, author, commit and message, `fromFork`, and its branch; for a pull request that is `targetBranch`, the branch it merges into, with the source in `refspec`). The preview note says plainly when the code comes from a fork. |
 | `woodpecker_decline_pipeline` | Decline a pipeline waiting for approval. |
